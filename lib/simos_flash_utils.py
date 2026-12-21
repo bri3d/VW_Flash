@@ -16,6 +16,25 @@ from typing import Optional
 cliLogger = logging.getLogger("FlashUtils")
 
 
+def preflash_auditor_guard(flash_info, flash_blocks, intend_sample_mode=None):
+    """Static pre-flash guard for Simos18 (#191 / #194). Soft-import safe."""
+    try:
+        from lib.simos18_preflash_auditor import audit_blocks
+    except Exception:
+        return True, ["preflash auditor unavailable"]
+    named = {}
+    for name, num in flash_info.block_name_to_number.items():
+        if name in ("CBOOT", "ASW1", "ASW2", "ASW3", "CAL") and num in flash_blocks:
+            named[name] = flash_blocks[num].block_bytes
+    if not named:
+        return True, ["no blocks for auditor"]
+    report = audit_blocks(named, intend_sample_mode=intend_sample_mode)
+    msgs = [f"[{f.severity}] {f.code}: {f.message}" for f in report.findings]
+    return report.ok, msgs
+
+
+
+
 def decode_blocks(base64_blocks):
     output_blocks = {}
 
@@ -114,6 +133,18 @@ def checksum_and_patch_blocks(
             corrected_file = binary_data
 
         output_blocks[filename] = BlockData(blocknum, corrected_file, blockname)
+
+    # Catch H13/X13 + CRC problems before any UDS write.
+    by_num = {bd.block_number: bd for bd in output_blocks.values()}
+    intend = True if should_patch_cboot else None
+    ok, msgs = preflash_auditor_guard(flash_info, by_num, intend_sample_mode=intend)
+    for m in msgs:
+        cliLogger.info("PreFlashAuditor: %s", m)
+    if not ok:
+        cliLogger.critical(
+            "PreFlashAuditor blocked incompatible Simos18 state (#191/#194)."
+        )
+        return {}
     return output_blocks
 
 
